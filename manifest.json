@@ -1,0 +1,12 @@
+{
+  "display_name": "平行剧场 · IF Theatre",
+  "loading_order": 105,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "wiesen857-gif",
+  "version": "1.0.0",
+  "homePage": "https://github.com/wiesen857-gif/-IF-Theatre",
+  "generate_interceptor": "ifTheatreGuard"
+}
