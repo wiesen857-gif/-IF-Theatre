@@ -1,12 +1,12 @@
 {
-  "display_name": "平行剧场 · IF Theatre",
+  "display_name": "平行剧场 · IF Theatre（含世界书侧舷）",
   "loading_order": 105,
   "requires": [],
   "optional": [],
   "js": "index.js",
   "css": "style.css",
   "author": "wiesen857-gif",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "homePage": "https://github.com/wiesen857-gif/-IF-Theatre",
   "generate_interceptor": "ifTheatreGuard"
 }

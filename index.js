@@ -1,5 +1,7 @@
+import {mountDock} from './dock.js';
 import { KEY, modes, ctx, current, library, remember, here, check, prompt, filterLore,
-    readChat, openChat, copyBook, createRun, updateRun } from './engine.js';
+    readChat, openChat, copyBook, createRun, updateRun, retryMemory } from './engine.js';
+import {databaseNotice,generationError,waitDB,hasDB,databaseEntry} from './memory.js';
 
 const node = (tag, text = '', cls = '') => {
     const el = document.createElement(tag);
@@ -81,6 +83,21 @@ function ensureIdle() {
 function busyDock() {
     return window.__WORLD_BOOK_DOCK__?.ifBusy?.();
 }
+async function openDock() {
+    const dock=mountDock();
+    dialog.close();
+    if (current()) await dock.openTheatre();
+    else await dock.open();
+}
+function dockStatus() {
+    const run=current();
+    if (!run) return {label:'主线',book:'',blocked:''};
+    const filling=window.AutoCardUpdaterAPI?.isTableFillInProgress?.();
+    const blocked=run.archived ? '本场已归档。' :
+        ctx().chatMetadata.world_info!==run.book || !ctx().getWorldInfoNames().includes(run.book) ? '专属书绑定已变更。' :
+        filling ? '数据库正在填表，请稍后再保存。' : generationError(run);
+    return {book:run.book,blocked,label:blocked ? (filling?'正在填表':'暂停写入') : hasDB()?'记忆就绪':'独立副本'};
+}
 function refresh() {
     const run = current();
     if (run) remember(run);
@@ -88,6 +105,7 @@ function refresh() {
     bar.hidden = !run;
     bar.replaceChildren();
     if (run) {
+        if (run.initializing) bar.append(node('small','记忆初始化中，失败后可在「剧场」重试。'));
         bar.append(node('span', '🎭 '+run.title), button('世界书', books),
             button('剧场', () => home()), button('返回主线', () => leave(false)));
     }
@@ -118,6 +136,7 @@ function home(tab = '我的剧场') {
     const tabs = node('nav');
     for (const name of ['我的剧场','剧本库','归档']) tabs.append(button(name, () => home(name), name === tab ? 'primary' : ''));
     body.append(tabs);
+    if (!run && tab==='我的剧场') body.append(button('打开世界书侧舷',openDock));
     const scripts = tab === '剧本库';
     const archived = tab === '归档';
     if (scripts || (!run && !archived)) body.append(button(scripts ? '＋ 新建剧本' : '＋ 创建剧场', () => editor({}, scripts), 'primary'));
@@ -151,6 +170,14 @@ function home(tab = '我的剧场') {
                 if (!messages.length) pane.append(node('p','本场没有消息。'));
             }));
         } else if (active) {
+            card.append(node('small',run.history ? (run.history==='copy'?'继承聊天':'空白聊天')+' · '+(run.memory==='inherit'?'继承记忆':'空白记忆') : '旧版剧场'));
+            if (run.initializing) controls.append(button('重试记忆初始化',async()=>{await retryMemory();home();}));
+            else if (hasDB()) controls.append(button('查看数据库',async()=>{
+                const error=generationError(run);
+                if(error) throw Error(error);
+                dialog.close();
+                await window.AutoCardUpdaterAPI.openVisualizer();
+            }));
             controls.append(button('世界书',books),button('暂停并返回',()=>leave(false)),button('结束',()=>leave(true)));
         } else {
             controls.append(button('继续演绎',async()=>{
@@ -183,15 +210,32 @@ function editor(script, template = false) {
     opening.value = script.opening || '';
     const source = template ? null : bookSelect(body,origin);
     const scope = template ? null : isolation(body,false);
+    const history = field(body,'聊天记录',select({empty:'新建空白聊天',copy:'继承当前聊天记录'}));
+    const memory = field(body,'数据库记忆',select({blank:'从空白记忆开始',inherit:'继承当前记忆'}));
+    const warning=node('small');
+    body.append(warning);
+    const explain=()=>{
+        warning.textContent=(history.value==='copy' && memory.value==='blank'?'正文仍含主线经历，自动填表可能重新提取。':'')+
+            (history.value==='empty' && hasDB() && !template?'不填开场白时会保留一条空白楼层供数据库存档。':'')+
+            (template?'剧本仅保存选择，使用时再读取数据。':databaseNotice());
+    };
+    history.onchange=memory.onchange=explain;
+    const initialSource=source?.value;
     mode.onchange = () => {
-        hint.textContent = {branch:'复制当前聊天至最新一楼，从此处分支。',parallel:'沿用人物与世界背景，从新剧情开始。',fresh:'保留角色特点，按剧本重新设定世界和身份。'}[mode.value];
+        hint.textContent = {branch:'从分歧点开始另一种发展。',parallel:'沿用人物与世界背景，从新剧情开始。',fresh:'保留角色特点，按剧本重新设定世界和身份。'}[mode.value];
+        history.value=mode.value==='branch'?'copy':'empty';
+        memory.value=mode.value==='branch'?'inherit':'blank';
+        explain();
         if (scope) scope.value = mode.value === 'fresh' ? 'only' : 'all';
-        if (source && mode.value === 'fresh') source.value = '';
+        if (source) source.value = mode.value === 'fresh' ? '' : initialSource;
     };
     mode.onchange();
+    if (script.history) history.value=script.history;
+    if (script.memory) memory.value=script.memory;
+    explain();
     function values() {
         if (!title.value.trim() || !content.value.trim()) throw Error('请填写名称和剧本内容。');
-        return {title:title.value.trim(),mode:mode.value,content:content.value.trim(),note:note.value.trim(),opening:opening.value.trim()};
+        return {title:title.value.trim(),mode:mode.value,history:history.value,memory:memory.value,content:content.value.trim(),note:note.value.trim(),opening:opening.value.trim()};
     }
     const footer = node('nav');
     footer.append(button(template?'保存剧本':'另存为剧本',()=>{
@@ -217,13 +261,13 @@ function books() {
     const origin = here(), run = current();
     if (!run || run.archived) return home();
     const body = page('小剧场世界书',()=>home());
-    body.append(node('strong',run.title),node('small','当前副本 · '+run.book),node('small','来源 · '+(run.source||'空白书')));
+    const status=dockStatus();
+    body.append(node('strong',run.title),node('small','当前副本 · '+run.book),node('small','来源 · '+(run.source||'空白书')),
+        node('small','侧舷 '+(window.__WORLD_BOOK_DOCK__?.ifVersion || (window.__WORLD_BOOK_DOCK__?.openTheatre?'1.0':'未连接'))+' · '+status.label));
+    if(status.blocked) body.append(node('small',status.blocked));
     body.append(button('在世界书侧舷中编辑',async()=>{
-        const dock = window.__WORLD_BOOK_DOCK__;
-        if (!dock?.openTheatre) throw Error('请启用世界书侧舷联动版，或在 TT 世界书编辑器中打开上方副本。');
         check(origin);
-        dialog.close();
-        await dock.openTheatre();
+        await openDock();
     },'primary'));
     const scope = isolation(body,run.onlyBook);
     body.append(button('保存范围',async()=>{
@@ -236,13 +280,23 @@ function books() {
     body.append(button('新建并切换副本',async()=>{
         ensureIdle();
         if (!confirm('当前副本将保留在 TT 世界书列表中。切换到新副本？')) return;
+        await waitDB(origin.file);
         const book = await copyBook(origin,source.value,run.id.slice(0,8));
+        await waitDB(origin.file);
         await updateRun(origin,{book,source:source.value,onlyBook:scope.value==='only'});
         refresh();
         books();
+        if (run.acu && !generationError(run)) {
+            try { await window.AutoCardUpdaterAPI.refreshDataAndWorldbook(); }
+            catch {throw Error('已切换副本，数据库同步失败。请在数据库中重新同步世界书。');}
+        }
     }));
 }
 window.IFTheatre = {
+    version:'1.2.0',
+    openDock:()=>act(openDock),
+    dockStatus,
+    isMemoryEntry:entry=>databaseEntry(entry,current()?.dbNames),
     book: () => current()?.book || '',
     defaultBook: () => ctx().chatMetadata?.world_info || ctx().characters[ctx().characterId]?.data?.extensions?.world,
     settings: () => act(books),
@@ -250,6 +304,8 @@ window.IFTheatre = {
 };
 window.ifTheatreGuard = async (_messages,_size,abort) => {
     const run = current();
+    const problem=generationError(run);
+    if(problem){abort(true);report(Error(problem));return;}
     if (busy || run?.archived || (run && (ctx().chatMetadata.world_info !== run.book ||
         !ctx().getWorldInfoNames().includes(run.book)))) {
         abort(true);
@@ -269,6 +325,7 @@ for (const type of [types.GENERATION_ENDED,types.GENERATION_STOPPED]) events.on(
 events.on(types.APP_READY,()=>{ attach(); refresh(); });
 attach();
 refresh();
+try { mountDock(); } catch (error) { report(error); }
 if (!entry.isConnected) {
     import('/scripts/extensions.js').then(async api => {
         await api.ensureExtensionsUiReady();
