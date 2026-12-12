@@ -1,0 +1,50 @@
+.ift,.ift-bar {
+    --ift-ink: #f7edf0;
+    --ift-line: #695866;
+    --ift-accent: #fec997;
+    color: var(--ift-ink);
+    background: #261f2b;
+    font: 14px/1.55 system-ui,sans-serif;
+    box-sizing: border-box;
+}
+dialog.ift[open] {
+    display: flex;
+    flex-direction: column;
+    width: min(440px,94vw);
+    max-height: 86dvh;
+    margin: auto;
+    padding: 0;
+    border: 1px solid var(--ift-line);
+    border-radius: 16px;
+    overflow: hidden;
+    box-shadow: 0 15px 65px #0007;
+}
+.ift::backdrop {background:#100c18a8}
+.ift header,.ift nav,.ift-bar {display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.ift header {padding:12px 14px;border-bottom:1px solid var(--ift-line)}
+.ift header strong,.ift-bar span {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ift header strong {font-size:17px;color:var(--ift-accent)}
+.ift section {display:flex;flex-direction:column;gap:14px;padding:16px;overflow:auto;overscroll-behavior:contain}
+.ift section>* {flex:none;overflow-wrap:anywhere}
+.ift article {display:grid;gap:7px;border-top:1px solid var(--ift-line);padding-top:12px}
+.ift label {display:grid;gap:5px}
+.ift input,.ift select,.ift textarea {
+    width:100%;box-sizing:border-box;min-width:0;color:inherit;background:#191620;
+    border:1px solid var(--ift-line);border-radius:9px;font:inherit;padding:9px;
+}
+.ift textarea {resize:vertical}
+.ift small {color:#d5c0cc;font-size:12px}
+.ift button,.ift-bar button,.ift-dock {
+    background:#403543;color:#fff3f4;border:1px solid #76616e;
+    font:inherit;border-radius:9px;min-height:36px;padding:6px 11px;cursor:pointer;
+}
+.ift button.primary {background:var(--ift-accent);color:#351e22;border-color:transparent}
+.ift button:hover,.ift-bar button:hover {filter:brightness(1.16)}
+.ift button:disabled {opacity:.55}
+.ift[aria-busy] section {opacity:.7;pointer-events:none}
+.ift nav button {flex:1}
+.ift-text {white-space:pre-wrap}
+.ift-error:not(:empty) {padding:10px 16px;color:#ffbca9}
+.ift-bar {flex:none;width:100%;font-size:12px;padding:5px 8px;border-radius:10px;gap:4px}
+.ift-bar button {min-height:30px;padding:4px 7px}
+.ift-bar[hidden] {display:none}
