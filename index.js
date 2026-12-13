@@ -11,7 +11,6 @@ const node = (tag, text = '', cls = '') => {
     return el;
 };
 const dialog = node('dialog', '', 'ift');
-const bar = node('div', '', 'ift-bar');
 const entry = node('div', '', 'list-group-item flex-container flexGap5 interactable');
 entry.innerHTML = '<i class="fa-solid fa-masks-theater extensionsMenuExtensionButton"></i><span>平行剧场</span>';
 entry.tabIndex = 0;
@@ -105,20 +104,11 @@ function refresh() {
     const run = current();
     if (run) remember(run);
     ctx().setExtensionPrompt(KEY, prompt(run), 1, 0, false, 0);
-    bar.hidden = !run;
-    bar.replaceChildren();
-    if (run) {
-        if (run.initializing) bar.append(node('small','记忆初始化中，失败后可在「剧场」重试。'));
-        bar.append(node('span', '🎭 '+run.title), button('世界书', books),
-            button('剧场', () => home()), button('返回主线', () => leave(false)));
-    }
     window.dispatchEvent(new Event('if-theatre-change'));
 }
 function attach() {
     const menu = document.querySelector('#extensionsMenu');
     if (menu && !menu.contains(entry)) menu.append(entry);
-    const form = document.querySelector('#send_form');
-    if (form && bar.parentElement !== form.parentElement) form.before(bar);
 }
 async function leave(archive) {
     ensureIdle();
@@ -139,6 +129,13 @@ function home(tab = '我的剧场') {
     const tabs = node('nav');
     for (const name of ['我的剧场','剧本库','归档']) tabs.append(button(name, () => home(name), name === tab ? 'primary' : ''));
     body.append(tabs);
+    if (run && tab==='我的剧场') {
+        const actions=node('nav');
+        if (!run.archived) actions.append(button('世界书',books));
+        actions.append(button('返回主线',()=>leave(false)));
+        body.append(actions);
+        if (run.initializing) body.append(node('small','记忆尚未初始化，请在当前剧场中重试。'));
+    }
     if (!run && tab==='我的剧场') body.append(button('打开世界书侧舷',openDock));
     const scripts = tab === '剧本库';
     const archived = tab === '归档';
@@ -181,7 +178,7 @@ function home(tab = '我的剧场') {
                 dialog.close();
                 await window.AutoCardUpdaterAPI.openVisualizer();
             }));
-            controls.append(button('世界书',books),button('暂停并返回',()=>leave(false)),button('结束',()=>leave(true)));
+            controls.append(button('结束',()=>leave(true)));
         } else if (stockDB() && !row.parentAvatar) {
             if(!run) controls.append(button('创建独立副本',async()=>{
                 ensureIdle();
@@ -311,7 +308,7 @@ function books() {
     }));
 }
 window.IFTheatre = {
-    version:'1.3.1',
+    version:'1.3.2',
     openDock:()=>act(openDock),
     dockStatus,
     isMemoryEntry:entry=>databaseEntry(entry,current()?.dbNames),
