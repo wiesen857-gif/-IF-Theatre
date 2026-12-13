@@ -66,11 +66,66 @@ const transport = () => import('/scripts/chat-payload-transport.js');
 function target(origin, fileName) {
     return { avatarUrl: origin.avatar, characterName: origin.name, fileName };
 }
-export async function readChat(origin, file) {
+async function backupRequest(action, body) {
+    const response=await fetch('/api/backups/chat/'+action,{
+        method:'POST',headers:ctx().getRequestHeaders(),body:JSON.stringify(body)
+    });
+    if (!response.ok) throw Error('读取 TT 备份失败（'+response.status+'）。');
+    return response;
+}
+
+async function recoverRun(api, origin, row, load, readOnly) {
+    const active=here();
+    const prefix='chat_'+row.avatar.replace(/\.[^.]+$/,'')+'_';
+    const list=await (await backupRequest('get',{detail:'catalog'})).json();
+    if (!Array.isArray(list)) throw Error('TT 没有返回可用的备份列表。');
+    const candidates=list.filter(e=>typeof e?.file_name==='string' && e.file_name.startsWith(prefix)
+        && /^\d{8}-\d{6}\.jsonl$/i.test(e.file_name.slice(prefix.length)))
+        .sort((a,b)=>b.file_name.localeCompare(a.file_name));
+    let unreadable=0;
+    for (const {file_name:name} of candidates) {
+        check(active);
+        let data;
+        try {
+            const text=await (await backupRequest('download',{name})).text();
+            const first=JSON.parse(text.split('\n',1)[0].replace(/^\uFEFF/,''));
+            if (first?.chat_metadata?.[KEY]?.id!==row.id) continue;
+            data=api.jsonlToPayload(text);
+        } catch { unreadable++; continue; }
+        const metadata=data?.[0]?.chat_metadata;
+        const run=metadata?.[KEY];
+        if(!run || run.id!==row.id || run.file!==row.file || run.avatar!==origin.avatar ||
+            run.main!==row.main || run.book!==row.book || metadata.world_info!==row.book ||
+            (run.parentAvatar||'')!==(row.parentAvatar||'') || !!run.archived!==!!row.archived ||
+            typeof run.content!=='string' || typeof run.title!=='string') continue;
+        check(active);
+        const question=readOnly ? '读取这份备份继续操作？不会改动聊天文件。'
+            : '恢复到原剧场文件并继续？主线聊天和备份不变。';
+        if (!confirm('原剧场聊天缺失。找到匹配备份：'+name+'（'+(data.length-1)+' 条消息）。\n'+question))
+            throw Error('已取消读取备份。');
+        check(active);
+        if(readOnly) return data;
+        const recent=await load();
+        check(active);
+        if(!Array.isArray(recent) || recent.length) throw Error('原文件状态已变化，未写入。请重新打开剧场。');
+        await api.saveCharacterChatPayload({...target(origin,row.file),payload:data,force:false});
+        const saved=await load();
+        check(active);
+        if(saved?.[0]?.chat_metadata?.[KEY]?.id!==row.id || saved.length!==data.length)
+            throw Error('恢复后核对失败，请检查 TT 聊天列表。');
+        return saved;
+    }
+    throw Error('找不到剧场文件 '+row.file+'.jsonl，未找到归属匹配的备份。请检查是否改名或只同步了设置。'+
+        (unreadable?'有 '+unreadable+' 份备份无法读取。':''));
+}
+export async function readChat(origin, file, readOnly=false) {
     const api = await transport();
-    const data = await api.loadCharacterChatPayload(target(origin, file));
-    if (!data?.[0]?.chat_metadata) throw Error('找不到对应聊天，请检查聊天是否被重命名或删除。');
-    return data;
+    const load=()=>api.loadCharacterChatPayload({...target(origin,file),allowNotFound:true});
+    const data=await load();
+    if (data?.[0]?.chat_metadata) return data;
+    const row=library().runs.find(r=>r.file===file && r.avatar===origin.avatar && file==='IF-'+r.id);
+    if (row && Array.isArray(data) && !data.length) return recoverRun(api,origin,row,load,readOnly);
+    throw Error('找不到完整聊天文件 '+file+'.jsonl，请检查是否已改名或删除。');
 }
 export async function openChat(origin, file, expectedId, avatar=origin.avatar) {
     const dest=cardFor(origin,avatar);
@@ -210,7 +265,7 @@ export async function migrate(origin,row) {
     await openChat(origin,file,id,run.avatar);
 }
 export async function saveAsScript(origin,row) {
-    const [head]=await readChat(cardFor(origin,row.avatar),row.file);
+    const [head]=await readChat(cardFor(origin,row.avatar),row.file,true);
     check(origin);
     const run=head.chat_metadata[KEY];
     if(!run || run.id!==row.id || run.avatar!==row.avatar) throw Error('无法核实剧场归属。');

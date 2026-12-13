@@ -21,7 +21,9 @@ let busy = false;
 let generating = false;
 let errorBox;
 function report(error) {
-    const message = error.message || String(error);
+    const detail=[error?.message,error?.error?.message,error?.error,error?.detail,error?.reason,error?.code,error]
+        .find(value=>typeof value==='string' && value.trim() && value!=='[object Object]');
+    const message=detail || 'TT 读写失败，请检查聊天文件、世界书与数据库状态。';
     if (dialog.open && errorBox) errorBox.textContent = message;
     else if (globalThis.toastr) globalThis.toastr.error(message, '平行剧场');
     else window.alert(message);
@@ -159,7 +161,7 @@ function home(tab = '我的剧场') {
                 }));
         } else if (archived) {
             controls.append(button('回看', async () => {
-                const [header,...messages] = await readChat(cardFor(origin,row.avatar),row.file);
+                const [header,...messages] = await readChat(cardFor(origin,row.avatar),row.file,true);
                 check(origin);
                 if (header.chat_metadata[KEY]?.id !== row.id) throw Error('归档与聊天不匹配。');
                 const pane = page(row.title, () => home(tab));
@@ -309,7 +311,7 @@ function books() {
     }));
 }
 window.IFTheatre = {
-    version:'1.3.0',
+    version:'1.3.1',
     openDock:()=>act(openDock),
     dockStatus,
     isMemoryEntry:entry=>databaseEntry(entry,current()?.dbNames),
