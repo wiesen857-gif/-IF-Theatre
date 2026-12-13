@@ -1,7 +1,8 @@
+import {cardFor} from './cards.js';
 import {mountDock} from './dock.js';
 import { KEY, modes, ctx, current, library, remember, here, check, prompt, filterLore,
-    readChat, openChat, copyBook, createRun, updateRun, retryMemory } from './engine.js';
-import {databaseNotice,generationError,waitDB,hasDB,databaseEntry} from './memory.js';
+    readChat, openChat, copyBook, createRun, updateRun, retryMemory, migrate, saveAsScript } from './engine.js';
+import {databaseNotice,generationError,waitDB,hasDB,databaseEntry,stockDB,changedChat} from './memory.js';
 
 const node = (tag, text = '', cls = '') => {
     const el = document.createElement(tag);
@@ -123,10 +124,10 @@ async function leave(archive) {
     if (!run) return;
     if (archive && !confirm('结束并归档本场？归档后可以回看，无法继续演绎。')) return;
     if (archive) {
-        await readChat(origin, run.main);
+        await readChat(cardFor(origin,run.parentAvatar), run.main);
         await updateRun(origin, { archived: true });
     }
-    await openChat(origin, run.main);
+    await openChat(origin, run.main,undefined,run.parentAvatar);
     dialog.close();
     refresh();
 }
@@ -140,7 +141,7 @@ function home(tab = '我的剧场') {
     const scripts = tab === '剧本库';
     const archived = tab === '归档';
     if (scripts || (!run && !archived)) body.append(button(scripts ? '＋ 新建剧本' : '＋ 创建剧场', () => editor({}, scripts), 'primary'));
-    const rows = scripts ? library().scripts : library().runs.filter(r => r.avatar === origin.avatar && !!r.archived === archived);
+    const rows = scripts ? library().scripts : library().runs.filter(r => (r.parentAvatar || r.avatar) === (run?.parentAvatar || origin.avatar) && !!r.archived === archived);
     if (!rows.length) body.append(node('p', scripts ? '保存剧本后，可在其他角色卡中使用。' : archived ? '暂无归档。' : '这张角色卡还没有剧场。'));
     for (const row of rows) {
         const card = node('article');
@@ -158,7 +159,7 @@ function home(tab = '我的剧场') {
                 }));
         } else if (archived) {
             controls.append(button('回看', async () => {
-                const [header,...messages] = await readChat(origin,row.file);
+                const [header,...messages] = await readChat(cardFor(origin,row.avatar),row.file);
                 check(origin);
                 if (header.chat_metadata[KEY]?.id !== row.id) throw Error('归档与聊天不匹配。');
                 const pane = page(row.title, () => home(tab));
@@ -179,14 +180,28 @@ function home(tab = '我的剧场') {
                 await window.AutoCardUpdaterAPI.openVisualizer();
             }));
             controls.append(button('世界书',books),button('暂停并返回',()=>leave(false)),button('结束',()=>leave(true)));
+        } else if (stockDB() && !row.parentAvatar) {
+            if(!run) controls.append(button('创建独立副本',async()=>{
+                ensureIdle();
+                if(!confirm('将复制这场的角色卡、聊天楼层和世界书。原存档保留，独立存储的向量和聊天级设置不会迁移。继续？')) return;
+                await migrate(origin,row);
+                dialog.close();
+                refresh();
+            }));
+            else card.append(node('small','请返回主线后复制旧剧场。'));
         } else {
             controls.append(button('继续演绎',async()=>{
                 ensureIdle();
-                await openChat(origin,row.file,row.id);
+                await openChat(origin,row.file,row.id,row.avatar);
                 dialog.close();
                 refresh();
             }));
         }
+        if(!scripts) controls.append(button('存入剧本库',async()=>{
+            await saveAsScript(origin,row);
+            home('剧本库');
+        }));
+        if(row.parentAvatar) card.append(node('small','独立角色卡 · '+row.avatar));
         card.append(controls);
         body.append(card);
     }
@@ -251,6 +266,7 @@ function editor(script, template = false) {
     }));
     if (!template) footer.append(button('进入剧场',async()=>{
         ensureIdle();
+        if(stockDB() && !confirm('使用原版龙血玄黄将新增一张独立角色卡并绑定专属书。请保留该卡，数据库注入目标使用默认的角色主书。是否创建？')) return;
         await createRun(origin,{...values(),source:source.value,onlyBook:scope.value==='only'});
         dialog.close();
         refresh();
@@ -293,7 +309,7 @@ function books() {
     }));
 }
 window.IFTheatre = {
-    version:'1.2.0',
+    version:'1.3.0',
     openDock:()=>act(openDock),
     dockStatus,
     isMemoryEntry:entry=>databaseEntry(entry,current()?.dbNames),
@@ -318,11 +334,11 @@ entry.onclick = window.IFTheatre.open;
 entry.onkeydown = e => { if (['Enter',' '].includes(e.key)) entry.click(); };
 dialog.oncancel = e => { if (busy) e.preventDefault(); };
 const {eventSource:events,eventTypes:types} = ctx();
-events.on(types.CHAT_CHANGED,()=>{ dialog.close(); generating=false; attach(); refresh(); });
+events.on(types.CHAT_CHANGED,()=>{ changedChat(); dialog.close(); generating=false; attach(); refresh(); });
 events.on(types.WORLDINFO_ENTRIES_LOADED,filterLore);
 events.on(types.GENERATION_STARTED,(_type,_options,dry)=>{ if (!dry) generating=true; });
 for (const type of [types.GENERATION_ENDED,types.GENERATION_STOPPED]) events.on(type,()=>{ generating=false; });
-events.on(types.APP_READY,()=>{ attach(); refresh(); });
+events.on(types.APP_READY,()=>{ changedChat(); attach(); refresh(); });
 attach();
 refresh();
 try { mountDock(); } catch (error) { report(error); }

@@ -1,4 +1,5 @@
-import {capture,stripDB,databaseEntry,waitDB,initialize,hasDB} from './memory.js';
+import {cardFor,duplicateForRun,verifyCard,rebind} from './cards.js';
+import {capture,stripDB,databaseEntry,waitDB,initialize,hasDB,stockDB} from './memory.js';
 const pending = new Map();
 export const KEY = 'ifTheatreV1';
 export const modes = { branch: 'IF 分支', parallel: '平行世界', fresh: '全新世界' };
@@ -9,7 +10,7 @@ export function library() {
 }
 export function remember(run) {
     const list = library().runs;
-    const record = { id: run.id, title: run.title, mode: run.mode, avatar: run.avatar,
+    const record = { id: run.id, title: run.title, mode: run.mode, avatar: run.avatar, parentAvatar:run.parentAvatar,
         file: run.file, main: run.main, archived: run.archived, book: run.book };
     const index = list.findIndex(r => r.id === run.id);
     if (index >= 0 && JSON.stringify(list[index]) === JSON.stringify(record)) return;
@@ -41,13 +42,19 @@ export function prompt(run) {
 }
 export function filterLore(groups) {
     const run = current();
+    const seen=new Set();
     const copies = new Set(library().runs.map(r => r.book).filter(Boolean));
     for (const key of ['characterLore','chatLore','globalLore','personaLore']) {
         const entries = groups[key];
         if (!Array.isArray(entries)) continue;
         for (let i = entries.length - 1; i >= 0; i--) {
             const name = entries[i].world;
-            if (run?.book && name === run.book) continue;
+            if (run?.book && name === run.book) {
+                const uid=entries[i].uid;
+                if(run.parentAvatar && uid!=null && seen.has(uid)) entries.splice(i,1);
+                if(uid!=null) seen.add(uid);
+                continue;
+            }
             if (run && databaseEntry(entries[i],run.dbNames)) { entries.splice(i,1); continue; }
             if (copies.has(name) || (run && (run.onlyBook || name === run.source || key === 'chatLore'))) {
                 entries.splice(i, 1);
@@ -65,22 +72,29 @@ export async function readChat(origin, file) {
     if (!data?.[0]?.chat_metadata) throw Error('找不到对应聊天，请检查聊天是否被重命名或删除。');
     return data;
 }
-export async function openChat(origin, file, expectedId) {
+export async function openChat(origin, file, expectedId, avatar=origin.avatar) {
+    const dest=cardFor(origin,avatar);
     check(origin);
     await waitDB(origin.file,!expectedId);
     check(origin);
     await ctx().saveChat();
     check(origin);
-    const data = await readChat(origin, file);
+    const data = await readChat(dest, file);
     if (data[0].chat_metadata[KEY]?.id !== expectedId) throw Error('目标聊天归属已变更，已停止切换。');
-    if (expectedId && data[0].chat_metadata[KEY].acu && !hasDB()) throw Error('请先启用龙血玄黄与兼容入口。');
+    const run=data[0].chat_metadata[KEY];
+    if(expectedId){
+        if(run.avatar!==dest.avatar || run.file!==file || run.archived) throw Error('角色或聊天归属已变更。');
+        if(run.acu && !hasDB()) throw Error('本场需要启用龙血玄黄。');
+        if(stockDB() && !run.parentAvatar) throw Error('请先创建独立副本。');
+        if(run.parentAvatar) await verifyCard(run);
+    }
     await waitDB(origin.file,!expectedId);
     check(origin);
-    await ctx().openCharacterChat(file, origin.avatar);
-    check({ ...origin, file });
+    await ctx().openCharacterChat(file, dest.avatar);
+    check({ ...dest, file });
     if (current()?.id !== expectedId) throw Error('聊天打开后归属不一致，已停止。');
-    if (window.IFTheatreACU) await waitDB(file);
-    check({ ...origin, file });
+    if (hasDB()) await waitDB(file,!expectedId && !window.IFTheatreACU && !stockDB());
+    check({ ...dest, file });
 }
 export async function copyBook(origin, source, id, names = current()?.dbNames) {
     const c = ctx();
@@ -102,7 +116,7 @@ export async function copyBook(origin, source, id, names = current()?.dbNames) {
 }
 export async function createRun(origin, script) {
     check(origin);
-    if (current()) throw Error('请先返回主线。');
+    if (current() || ctx().characters[ctx().characterId]?.data?.extensions?.ifTheatreOwner) throw Error('请先返回原角色的主线聊天。');
     await waitDB(origin.file);
     check(origin);
     const api = await transport();
@@ -129,11 +143,14 @@ export async function createRun(origin, script) {
         mes: ctx().substituteParams(script.opening), send_date: new Date().toISOString(), extra: {} });
     if (snapshot && !messages.length) messages.push({is_user:false,is_system:false,name:origin.name,
         mes:'',send_date:new Date().toISOString(),extra:{ifTheatreAnchor:true}});
-    await api.saveCharacterChatPayload({ ...target(origin, file), payload: [header, ...messages] });
+    if(!!snapshot!==hasDB()) throw Error('数据库加载状态变化，请重新创建。');
+    const destination=stockDB() ? await duplicateForRun(origin,run,()=>check(origin)) : origin;
+    check(origin);
+    await api.saveCharacterChatPayload({ ...target(destination, file), payload: [header, ...messages] });
     remember(run);
     if (run.initializing) pending.set(id,snapshot);
     check(origin);
-    await openChat(origin, file, id);
+    await openChat(origin, file, id,run.avatar);
     if (run.initializing) await retryMemory();
 }
 export async function retryMemory() {
@@ -151,15 +168,60 @@ export async function updateRun(origin, change) {
     if (!run || run.archived) throw Error('当前剧场不可修改。');
     const old = { ...run };
     const previous = c.chatMetadata.world_info;
+    const switching=!!(change.book && run.parentAvatar);
+    if(switching) {
+        await rebind(run,change.book);
+        check(origin);
+    }
     Object.assign(run, change);
     c.chatMetadata.world_info = run.book;
     try {
         await c.saveMetadata();
     } catch (error) {
+        if (switching) await rebind(run,old.book);
         Object.assign(run, old);
         c.chatMetadata.world_info = previous;
         throw error;
     }
     remember(run);
     check(origin);
+}
+
+export async function migrate(origin,row) {
+    check(origin);
+    if (!stockDB() || current() || row.parentAvatar || origin.avatar!==row.avatar || row.archived)
+        throw Error('请从原卡主线创建副本。');
+    await waitDB(origin.file);
+    const api=await transport();
+    const [oldHeader,...messages]=structuredClone(await readChat(origin,row.file));
+    const old=oldHeader.chat_metadata[KEY];
+    if (old?.id!==row.id || old.avatar!==origin.avatar || old.archived || old.parentAvatar || old.initializing)
+        throw Error('原剧场状态不允许复制。');
+    check(origin);
+    const id=crypto.randomUUID(),file='IF-'+id;
+    const book=await copyBook(origin,old.book,id.slice(0,8),old.dbNames);
+    const run={...old,id,file,book,acu:true,title:old.title+' · 独立版'};
+    const dest=await duplicateForRun(origin,run,()=>check(origin));
+    const header={user_name:'unused',character_name:'unused',chat_metadata:{
+        integrity:crypto.randomUUID(),[KEY]:run,world_info:book}};
+    await api.saveCharacterChatPayload({...target(dest,file),payload:[header,...messages]});
+    remember(run);
+    check(origin);
+    await openChat(origin,file,id,run.avatar);
+}
+export async function saveAsScript(origin,row) {
+    const [head]=await readChat(cardFor(origin,row.avatar),row.file);
+    check(origin);
+    const run=head.chat_metadata[KEY];
+    if(!run || run.id!==row.id || run.avatar!==row.avatar) throw Error('无法核实剧场归属。');
+    const {title,mode,content,note='',opening='',history=mode==='branch'?'copy':'empty',
+        memory=history==='copy'?'inherit':'blank'}=run;
+    const scripts=library().scripts;
+    const fields={title,mode,content,note,opening,history,memory};
+    if(scripts.some(s=>(s.title===title || s.originRun===run.id) &&
+        Object.keys(fields).every(k=>k==='title'||s[k]===fields[k]))) return;
+    let name=title,n=2;
+    while(scripts.some(s=>s.title===name)) name=title+' ('+(n++)+')';
+    scripts.unshift({...fields,title:name,id:crypto.randomUUID(),originRun:run.id});
+    ctx().saveSettingsDebounced();
 }
